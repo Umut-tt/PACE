@@ -69,26 +69,39 @@ function recordDrill(id, lv, score) {
   S.mods[id] = m; finish('d-' + id); return m;
 }
 const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+// Yazma ve üretim: cümle kurma, kelime tamamlama ve yazılan görev sayısı (8 görev tam sayılır)
+const wordCount = t => (String(t).trim().match(/\S+/g) || []).length;
+const wroteIt = i => wordCount((S.notes['wr' + i] || {}).t || '') >= WKIND[WRITING[i].k].min * 0.8;
+const written = () => avg([mastery('x-cumle'), avg(CTEST.map((_, i) => mastery('c-' + i))), Math.min(1, WRITING.filter((_, i) => wroteIt(i)).length / 8)]);
 function readiness() {
   const words = Object.values(VOCAB).flat().length, known = Object.values(S.srs).filter(x => x.b >= 3).length;
-  return { ability: avg(DRILLS.map(d => mod(d.id).best / 10)), math: avg(MATH.map(t => mastery('m-' + t.id))), phys: avg(PHYS.map(t => mastery('p-' + t.id))), eng: 0.7 * avg(GRAMMAR.map(g => mastery('g-' + g.id))) + 0.3 * known / words };
+  return { ability: avg(DRILLS.map(d => mod(d.id).best / 10)), math: avg(MATH.map(t => mastery('m-' + t.id))), phys: avg(PHYS.map(t => mastery('p-' + t.id))), eng: 0.4 * avg(GRAMMAR.map(g => mastery('g-' + g.id))) + 0.2 * Math.min(1, known / words) + 0.15 * avg(READING.map((_, i) => mastery('r-' + i))) + 0.15 * avg(LISTENING.map((_, i) => mastery('l-' + i))) + 0.1 * written() };
 }
 
 /* ---------- Ses ---------- */
 let ttsCap = null, noVoice = !('speechSynthesis' in window);
-const enVoice = () => { try { const v = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)); return v.find(x => /en-GB/i.test(x.lang)) || v[0]; } catch (e) { return null; } };
+const enVoice = alt => { try { const v = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)), a = v.find(x => /en-GB/i.test(x.lang)) || v[0]; return alt ? v.find(x => /en[-_]US/i.test(x.lang) && x.name !== a.name) || a : a; } catch (e) { return null; } };
 if (!noVoice) try { speechSynthesis.getVoices(); } catch (e) { noVoice = true; }
-const hush = () => { try { speechSynthesis.cancel(); } catch (e) {} if (ttsCap) try { ttsCap.stop(); } catch (e) {} };
+let playNo = 0;
+const hush = () => { playNo++; try { speechSynthesis.cancel(); } catch (e) {} if (ttsCap) try { ttsCap.stop(); } catch (e) {} };
 // Metni okur; okunabildiyse true döner. Çağıran, false dönerse metni gösterir.
-function say(text, rate = 1) {
+function say(text, rate = 1, pitch = 1, alt = false) {
   return new Promise(res => {
     const other = () => ttsCap ? ttsCap.speak(text, { rate: clamp(rate, 0.7, 1.5), language: 'en' }).then(() => res(true), () => res(false)) : res(false);
-    const v = !noVoice && enVoice(); if (!v) return other();
-    const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = rate;
+    const v = !noVoice && enVoice(alt); if (!v) return other();
+    const u = new SpeechSynthesisUtterance(text); u.voice = v; u.lang = v.lang; u.rate = rate; u.pitch = pitch;
     let began = false; const t = setTimeout(() => { if (!began) { noVoice = true; try { speechSynthesis.cancel(); } catch (e) {} other(); } }, 2500);
     u.onstart = () => { began = true; clearTimeout(t); }; u.onend = () => { clearTimeout(t); if (began) res(true); }; u.onerror = () => { clearTimeout(t); if (began) res(false); };
     speechSynthesis.speak(u);
   });
+}
+
+// Konuşmayı okur: “Ad: cümle” bölümlerinde ad söylenmez, ikinci konuşmacı farklı sesle okunur. Uzun kayıt cümlelere bölünür (bazı tarayıcılar uzun okumayı keser).
+const turns = x => { const p = x.split(/(?:^|\s)((?:Dr )?[A-Z][a-z]+): /); if (p.length < 3) return [[0, x]]; const who = []; return p.slice(1).reduce((o, t, i, a) => { if (i % 2) { const n = a[i - 1]; if (!who.includes(n)) who.push(n); o.push([who.indexOf(n), t]); } return o; }, []); };
+async function play(x, rate = 0.95) {
+  hush(); const no = playNo;
+  for (const [w, t] of turns(x)) for (const c of t.match(/[^.!?]+[.!?]+["”’]?|[^.!?]+$/g) || [t]) { if (!c.trim()) continue; const ok = await say(c.trim(), rate, w % 2 ? 1.25 : 1, w % 2 === 1); if (no !== playNo) return null; if (!ok) return false; }
+  return true;
 }
 
 // iPhone ilk sesi yalnızca dokunuşla başlatır: ilk dokunuşta sessiz bir okuma ile izni açarız.
@@ -105,23 +118,24 @@ const go = h => { if (location.hash === '#' + h) route(); else location.hash = h
    o = {title, qs:[{q,tr,opts,a,ex,k}], secs, exam, key, backTo, done(result), after} */
 function quiz(o) {
   startClock(); busy = true;
-  const qs = o.qs, ans = qs.map(() => null), flag = qs.map(() => false); let i = 0, end = o.secs ? Date.now() + o.secs * 1000 : 0, timer = 0, over = false;
+  const qs = o.qs, ans = qs.map(() => null), flag = qs.map(() => false), heard = new Set(); let i = 0, end = o.secs ? Date.now() + o.secs * 1000 : 0, timer = 0, over = false;
   screen(''); busy = true;
   const showTr = q => q.tr && (S.set.tr || ans[i] !== null) && !o.exam;
   function draw() {
-    const q = qs[i], done = !o.exam && ans[i] !== null;
+    const q = qs[i], done = !o.exam && ans[i] !== null, old = $('.passage'), top = old && old.dataset.p === q.pass ? old.scrollTop : 0;
     main.innerHTML = `<section class="wrap quiz"><div class="qtop"><h1 class="h3">${esc(o.title)}</h1><span class="num" id="clock"></span><button class="ghost" id="quit">Bırak</button></div>
     <div class="steps" aria-hidden="true">${qs.map((_, j) => `<i class="${j === i ? 'now' : ''} ${ans[j] === null ? '' : o.exam ? 'got' : ans[j] === qs[j].a ? 'ok' : 'no'} ${flag[j] ? 'flag' : ''}"></i>`).join('')}</div>
     <p class="muted">Soru ${i + 1} / ${qs.length}${q.label ? ' · ' + esc(q.label) : ''}</p>
-    ${q.pass ? `<div class="passage">${esc(q.pass)}</div>` : ''}${q.audio ? `<button class="btn" id="play">Kaydı dinle</button><p id="cap" class="muted"></p>` : ''}
+    ${q.pass ? `<div class="passage" lang="en" tabindex="0">${esc(q.pass)}</div>` : ''}${q.audio ? `<button class="btn" id="play" ${heard.has(q.audio) ? 'disabled' : ''}>${heard.has(q.audio) ? 'Kayıt çalındı' : 'Kaydı dinle'}</button><p id="cap" class="muted">${o.once ? 'Gerçek sınavdaki gibi bir kez çalınır. Not al.' : ''}</p>` : ''}
     <p class="q">${esc(q.q)}</p>${showTr(q) ? `<p class="tr">${esc(q.tr)}</p>` : ''}
     <div class="opts">${q.opts.map((t, j) => `<button data-j="${j}" class="opt ${done ? (j === q.a ? 'ok' : j === ans[i] ? 'no' : '') : ans[i] === j ? 'sel' : ''}" ${done ? 'disabled' : ''}><b>${'ABCD'[j]}</b><span>${esc(t)}</span></button>`).join('')}</div>
-    ${done ? `<div class="why ${ans[i] === q.a ? 'ok' : 'no'}" role="status"><b>${ans[i] === q.a ? 'Doğru.' : 'Yanlış.'}</b> ${esc(q.ex)}</div>` : ''}
+    ${done ? `<div class="why ${ans[i] === q.a ? 'ok' : 'no'}" role="status"><b>${ans[i] === q.a ? 'Doğru.' : 'Yanlış.'}</b> ${esc(q.ex)}</div>${q.audio ? `<details class="tx"><summary>Kaydın metni</summary><p lang="en">${esc(q.audio)}</p></details>` : ''}` : ''}
     <div class="row">${o.exam ? `<button class="btn ghost" id="prev" ${i ? '' : 'disabled'}>Önceki</button><button class="btn ghost" id="flag">${flag[i] ? 'İşareti kaldır' : 'Sonra bak'}</button><button class="btn" id="next">${i < qs.length - 1 ? 'Sonraki' : 'Sınavı bitir'}</button>` : `<button class="btn" id="next" ${done ? '' : 'disabled'}>${i < qs.length - 1 ? 'Sonraki' : 'Sonucu gör'}</button>`}</div></section>`;
+    if (q.pass) { const e = $('.passage'); e.dataset.p = q.pass; e.scrollTop = top; } // aynı metinde kaldığın yer korunur
     $$('.opt').forEach(b => b.onclick = () => choose(+b.dataset.j));
     $('#next').onclick = next; $('#quit').onclick = () => go(o.backTo);
     if (o.exam) { $('#prev').onclick = () => { i--; draw(); }; $('#flag').onclick = () => { flag[i] = !flag[i]; draw(); }; }
-    if (q.audio) $('#play').onclick = async () => { hush(); $('#cap').textContent = 'Çalıyor…'; const ok = await say(q.audio, 0.95); const c = $('#cap'); if (c) c.textContent = ok ? '' : 'Bu cihazda ses çalınamadı, metni oku: ' + q.audio; };
+    if (q.audio) $('#play').onclick = async () => { $('#cap').textContent = 'Çalıyor…'; if (o.once) { heard.add(q.audio); $('#play').disabled = true; } const ok = await play(q.audio); if (ok === null) return; if (!ok) heard.delete(q.audio); if (over || qs[i].audio !== q.audio) return; const c = $('#cap'), b = $('#play'); if (b && !ok) b.disabled = false; if (c) c.textContent = ok ? o.once ? 'Kayıt bitti.' : '' : 'Bu cihazda ses çalınamadı, metni oku: ' + q.audio; };
     tick();
   }
   function choose(j) { const q = qs[i]; if (!o.exam && ans[i] !== null) return; ans[i] = j; if (!o.exam) grade(q, j); draw(); if (!o.exam) $('#next').focus(); }
@@ -149,7 +163,7 @@ function quiz(o) {
   cleanup = () => { over = true; clearInterval(timer); removeEventListener('keydown', key); };
   draw();
 }
-const fromStatic = (q, k, label) => { const [t, o, ex, tr] = q, opts = shuffle(o); return { q: t, opts, a: opts.indexOf(o[0]), ex, tr, k, label }; };
+const fromStatic = (q, k, label) => { const [t, o, ex, tr] = q, opts = o.includes('Not Given') ? ['True', 'False', 'Not Given'] : shuffle(o); return { q: t, opts, a: opts.indexOf(o[0]), ex, tr, k, label }; };
 // Bir konudan n soru: üreteçler + sabit sorular, tekrar etmeden
 function topicQs(T, pre, n, d) {
   const st = shuffle(T.s || []).map(q => fromStatic(q, pre + T.id)), out = [], seen = new Set(); let gi = R(0, 9);
