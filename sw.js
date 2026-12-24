@@ -1,8 +1,8 @@
 // Önce ağ, olmazsa önbellek: internet varken hep güncel, yokken son sürüm açılır.
 // Dosya eklersen FILES listesine de ekle; listeyi değiştirince CACHE adını artır.
-const CACHE = 'pilotluk-1';
+const CACHE = 'pilotluk-2';
 const FILES = ['./', 'index.html', 'app.css', 'manifest.webmanifest',
-  'js/content-en.js', 'js/content-math.js', 'js/content-phys.js', 'js/core.js', 'js/drills.js', 'js/views.js', 'js/pwa.js',
+  'js/content-en.js', 'js/content-vocab2.js', 'js/content-exam1.js', 'js/content-exam2.js', 'js/content-math.js', 'js/content-phys.js', 'js/core.js', 'js/drills.js', 'js/english.js', 'js/views.js', 'js/pwa.js',
   'fonts/overpass-latin-400-normal.woff2', 'fonts/overpass-latin-700-normal.woff2', 'fonts/overpass-latin-ext-400-normal.woff2', 'fonts/overpass-latin-ext-700-normal.woff2', 'fonts/b612-mono-latin-400-normal.woff2', 'fonts/b612-mono-latin-700-normal.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'];
 
